@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>环境多维风控质检大屏</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #f4f7f6; padding: 30px; margin: 0; color: #333; }
+        .container { max-width: 900px; margin: 0 auto; background: #fff; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
+        h1 { text-align: center; color: #2c3e50; }
+        .card { padding: 25px; border-radius: 8px; margin-bottom: 20px; text-align: center; }
+        .ip-text { font-size: 38px; font-weight: bold; margin: 15px 0; letter-spacing: 2px; }
+        .status-safe { background: #e8f8f5; border: 2px solid #2ecc71; color: #27ae60; }
+        .status-danger { background: #fceceb; border: 2px solid #e74c3c; color: #c0392b; }
+        .status-loading { background: #fef9e7; border: 2px solid #f1c40f; color: #d35400; }
+        .details { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-top: 20px; }
+        .detail-item { background: #f8f9fa; padding: 15px; border-radius: 8px; border-left: 4px solid #3498db; text-align: left; }
+        .detail-item span { font-size: 13px; color: #7f8c8d; display: block; margin-bottom: 5px; }
+        .detail-item strong { font-size: 16px; color: #2c3e50; }
+        .warning-text { color: #e74c3c; font-weight: bold; }
+        .safe-text { color: #27ae60; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🛡️ AdsPower 环境多维自洽质检大屏</h1>
+        <div id="main-status" class="card status-loading">
+            <h2>正在执行深层风控探针...</h2>
+        </div>
+        <div class="details">
+            <div class="detail-item"><span>🌐 实际 IP 归属地</span><strong id="d-location">-</strong></div>
+            <div class="detail-item"><span>🎯 任务期望地区</span><strong id="d-expected">-</strong></div>
+            <div class="detail-item"><span>🏢 线路提供商 (ISP)</span><strong id="d-isp">-</strong></div>
+            <div class="detail-item"><span>🚥 欺诈滥用风险分</span><strong id="d-abuser">-</strong></div>
+            <div class="detail-item"><span>⏱️ 浏览器底层时区检测</span><strong id="d-browser-tz">-</strong></div>
+            <div class="detail-item"><span>⏱️ 代理 IP 时区检测</span><strong id="d-ip-tz">-</strong></div>
+        </div>
+    </div>
+
+    <script>
+        // 获取程序透传的期望期望目标参数
+        const urlParams = new URLSearchParams(window.location.search);
+        const targetCountry = (urlParams.get('target_country') || "").toUpperCase();
+        
+        // 获取浏览器底层的真实时区渲染
+        const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        document.getElementById('d-browser-tz').innerText = browserTz;
+        document.getElementById('d-expected').innerText = targetCountry || "未限制";
+
+        fetch('https://api.ipapi.is/')
+            .then(response => response.json())
+            .then(data => {
+                const ip = data.ip;
+                const actualCountry = data.location.country_code.toUpperCase();
+                const ipTz = data.location.timezone;
+                const asnType = data.asn.type;
+                
+                // 获取欺诈与黑名单分数
+                const compAbuse = parseFloat(data.company.abuser_score || 0);
+                const asnAbuse = parseFloat(data.asn.abuser_score || 0);
+                const maxAbuse = Math.max(compAbuse, asnAbuse);
+                
+                const isDatacenter = data.is_datacenter;
+                const isProxy = data.is_proxy || data.is_tor || data.is_vpn;
+
+                document.getElementById('d-location').innerText = `${actualCountry} (${data.location.state})`;
+                document.getElementById('d-isp').innerText = `${data.company.name} [${asnType}]`;
+                document.getElementById('d-ip-tz').innerText = ipTz;
+                
+                const abuserEl = document.getElementById('d-abuser');
+                abuserEl.innerText = maxAbuse > 0.02 ? `⚠️ 风险偏高 (${maxAbuse})` : `✅ 信誉良好 (${maxAbuse})`;
+                abuserEl.className = maxAbuse > 0.02 ? "warning-text" : "safe-text";
+
+                // -------- 核心多维判定逻辑 --------
+                let errors = [];
+                
+                // 1. 物理属性判定
+                if (asnType !== 'isp') errors.push("该IP非家庭宽带！");
+                if (isDatacenter) errors.push("检测出机房托管特征！");
+                if (isProxy) errors.push("命办公开代理黑名单！");
+                
+                // 2. 信誉分判定
+                if (maxAbuse > 0.05) errors.push("历史欺诈滥用分数过高！");
+                
+                // 3. 地区匹配判定
+                if (targetCountry && targetCountry !== actualCountry && actualCountry !== '随机') {
+                    errors.push(`国家不匹配！期望:${targetCountry} 实际:${actualCountry}`);
+                }
+                
+                // 4. 环境自洽判定（时区）
+                if (browserTz !== ipTz) {
+                    errors.push("浏览器时区与IP时区严重错位泄漏！");
+                    document.getElementById('d-browser-tz').className = "warning-text";
+                }
+
+                const mainStatus = document.getElementById('main-status');
+                if (errors.length === 0) {
+                    mainStatus.className = 'card status-safe';
+                    mainStatus.innerHTML = `<h2>✅ 完美自洽极品环境就绪</h2><div class="ip-text">${ip}</div><p style="font-size:18px;">所有风控探针通过，请放心执行核心业务！</p>`;
+                } else {
+                    mainStatus.className = 'card status-danger';
+                    mainStatus.innerHTML = `<h2>❌ 致命风控暴露警告</h2><div class="ip-text">${ip}</div><p style="font-size:16px; font-weight:bold; color:#c0392b;">拦截原因：<br/>${errors.join("<br/>")}</p><p>环境已脏，请立刻关闭本窗口并重新获取环境！</p>`;
+                }
+            })
+            .catch(error => {
+                document.getElementById('main-status').className = 'card status-danger';
+                document.getElementById('main-status').innerHTML = `<h2>❌ 检测请求失败</h2><p>请检查网络连通性</p>`;
+            });
+    </script>
+</body>
+</html>
